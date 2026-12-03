@@ -91,6 +91,7 @@ aptDepPkgs=(
   fortune-mod
   figlet
   git
+  gh
   hub
   tmux
   ranger
@@ -595,7 +596,7 @@ dev_env_install() {
     elif [[ $PKG_MGR == "apt" ]]; then
       # pyenv isn't in apt; use the official installer (plus python build deps)
       $INSTALL_CMD build-essential libssl-dev zlib1g-dev libbz2-dev libreadline-dev \
-        libsqlite3-dev libncursesw5-dev xz-utils tk-dev libxml2-dev libxmlsec1-dev libffi-dev liblzma-dev
+        libsqlite3-dev libncurses-dev xz-utils tk-dev libxml2-dev libxmlsec1-dev libffi-dev liblzma-dev
       curl -fsSL https://pyenv.run | bash
     else
       $INSTALL_CMD pyenv
@@ -666,7 +667,12 @@ dev_env_install() {
       echo "docker is already insalled ✓"
     else
       case "$PKG_MGR" in
-        apt)    $INSTALL_CMD docker.io docker-compose-v2 ;;
+        apt)
+          # Compose v2 is docker-compose-v2 on Ubuntu and docker-compose on Debian
+          local compose_pkg=docker-compose-v2
+          apt-cache show "$compose_pkg" &>/dev/null || compose_pkg=docker-compose
+          $INSTALL_CMD docker.io "$compose_pkg"
+          ;;
         pacman) $INSTALL_CMD docker docker-compose ;;
         brew)   $INSTALL_CMD docker docker-compose ;;
       esac
@@ -699,6 +705,104 @@ dev_env_install() {
     esac
     echo "Don't forget to run aws configure!!!" | rainbow
   fi
+}
+
+# Tools a Claude Code worker machine needs (as on the-office). Ubuntu/Debian.
+# Standalone binaries go in ~/.local/bin, which config.fish puts on PATH.
+worker_tools_install() {
+  echo
+  echo "Installing worker tools..." | rainbow
+  echo
+
+  local bin_dir="$HOME/.local/bin" arch tmp node_dir b
+  mkdir -p "$bin_dir"
+  # On PATH now so the checks below see tools already in ~/.local/bin, and so
+  # tilt's installer uses it instead of sudo-moving into /usr/local/bin
+  export PATH="$bin_dir:$PATH"
+  arch=$(dpkg --print-architecture)
+
+  if command -v tailscale &>/dev/null; then
+    echo "tailscale is already insalled ✓"
+  elif ask "Install tailscale?"; then
+    curl -fsSL https://tailscale.com/install.sh | sh
+  fi
+
+  if command -v claude &>/dev/null; then
+    echo "claude is already insalled ✓"
+  elif ask "Install Claude Code?"; then
+    curl -fsSL https://claude.ai/install.sh | bash
+  fi
+
+  if command -v uv &>/dev/null; then
+    echo "uv is already insalled ✓"
+  elif ask "Install uv?"; then
+    curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh
+  fi
+
+  if command -v kubectl &>/dev/null; then
+    echo "kubectl is already insalled ✓"
+  elif ask "Install kubectl?"; then
+    curl -fsSLo "$bin_dir/kubectl" \
+      "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/${arch}/kubectl" \
+      && chmod +x "$bin_dir/kubectl"
+  fi
+
+  if command -v tilt &>/dev/null; then
+    echo "tilt is already insalled ✓"
+  elif ask "Install tilt?"; then
+    curl -fsSL https://raw.githubusercontent.com/tilt-dev/tilt/master/scripts/install.sh | bash
+  fi
+
+  if command -v linear &>/dev/null; then
+    echo "linear is already insalled ✓"
+  elif ask "Install linear CLI?"; then
+    # Pinned to 3.x: the sanai-app skills are written for linear-cli 3.x
+    curl --proto '=https' --tlsv1.2 -LsSf \
+      https://github.com/schpet/linear-cli/releases/download/v3.1.0/linear-installer.sh \
+      | env LINEAR_INSTALL_DIR="$HOME/.local" LINEAR_NO_MODIFY_PATH=1 sh
+  fi
+
+  if command -v gws &>/dev/null; then
+    echo "gws is already insalled ✓"
+  elif ask "Install gws (Google Workspace CLI)?"; then
+    tmp=$(mktemp -d)
+    curl -fsSL "https://github.com/googleworkspace/cli/releases/latest/download/google-workspace-cli-$(uname -m)-unknown-linux-gnu.tar.gz" \
+      | tar -xz -C "$tmp" ./gws \
+      && install -m 755 "$tmp/gws" "$bin_dir/gws"
+    rm -rf "$tmp"
+  fi
+
+  # npm tools: dev_env_install only loads nvm when it installs node
+  if ! command -v npm &>/dev/null && [ -s "$HOME/.nvm/nvm.sh" ]; then
+    source "$HOME/.nvm/nvm.sh"
+  fi
+  if ! command -v npm &>/dev/null; then
+    echo "npm not found: skipping posthog-cli and playwright-cli (install Node first)"
+  else
+    # fish doesn't load nvm, and these CLIs start with `env node`, so link
+    # node into ~/.local/bin the way the-office has it
+    node_dir=$(dirname "$(readlink -f "$(command -v node)")")
+    if [[ $node_dir != "$bin_dir" ]]; then
+      for b in node npm npx; do ln -sfn "$node_dir/$b" "$bin_dir/$b"; done
+    fi
+
+    if command -v posthog-cli &>/dev/null; then
+      echo "posthog-cli is already insalled ✓"
+    elif ask "Install posthog-cli?"; then
+      npm i -g --prefix "$HOME/.local" @posthog/cli
+    fi
+
+    if command -v playwright-cli &>/dev/null; then
+      echo "playwright-cli is already insalled ✓"
+    elif ask "Install playwright-cli?"; then
+      npm i -g --prefix "$HOME/.local" @playwright/cli
+    fi
+  fi
+
+  echo
+  echo "Sign in on this machine (don't copy credential files from another one):" | rainbow
+  echo "  sudo tailscale up · claude · gh auth login · linear · posthog-cli login · aws · gws"
+  echo
 }
 
 
@@ -887,6 +991,7 @@ main() {
       other_package_install
       linux_extras_install
       dev_env_install
+      worker_tools_install
       fish_install
       ;;
     3) # Arch Linux
